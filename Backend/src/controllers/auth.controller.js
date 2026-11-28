@@ -35,6 +35,7 @@ const login = async (req, res, next) => {
   }
 };
 
+const verifyLogin = handle((req) => authService.verifyLoginOtp(req.body || {}), 200, 'Login successful');
 const me = handle((req) => authService.getMe(req.user.id));
 const updateMe = handle((req) => authService.updateMe(req.user.id, req.body || {}), 200, 'Profile updated');
 const changePassword = handle((req) => authService.changePassword(req.user.id, req.body || {}), 200, 'Password changed');
@@ -46,4 +47,4 @@ const forgotPassword = handle(
 const resetPassword = handle((req) => authService.resetPassword(req.body || {}), 200, 'Password has been reset');
 const google = handle((req) => authService.googleLogin(req.body || {}), 200, 'Login successful');
 
-module.exports = { register, login, me, updateMe, changePassword, forgotPassword, resetPassword, google };
+module.exports = { register, login, verifyLogin, me, updateMe, changePassword, forgotPassword, resetPassword, google };

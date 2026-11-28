@@ -10,3 +10,4 @@ Backend-old*/
 node_modules/
 __pycache__/
 backup-before-bundle/
+*.otp.bak

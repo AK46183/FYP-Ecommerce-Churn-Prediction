@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
@@ -56,6 +56,9 @@ function loadGoogleScript() {
   })
 }
 
+// Customer tab pe admin wala message nahi dikhana; uski jagah chhota neutral message
+const GOOGLE_NOT_ALLOWED_CUSTOMER = 'This Google account cannot be used here. Please choose another Google account.'
+
 export default function Login() {
   const [role, setRole] = useState('customer')
   const [email, setEmail] = useState('')
@@ -64,10 +67,14 @@ export default function Login() {
   const [error, setError] = useState('')
   const [isMuted, setIsMuted] = useState(true)
   const [checking, setChecking] = useState(false)
+  const [step, setStep] = useState('credentials') // 'credentials' | 'otp'
+  const [code, setCode] = useState('')
+  const [info, setInfo] = useState('')
+  const [resendIn, setResendIn] = useState(0)
 
   const videoRef = useRef(null)
 
-  const { login, loginWithGoogle, logout } = useAuth()
+  const { login, verifyLoginOtp, loginWithGoogle, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -90,6 +97,19 @@ export default function Login() {
     try {
       // Backend password aur role check karta hai
       const signedIn = await login({ email: email.trim(), password })
+
+      // Customer: password sahi, ab email par aaya 6 digit code poochho
+      if (signedIn.otpRequired) {
+        if (role === 'admin') {
+          setError('This account does not have admin access.')
+          return
+        }
+        setStep('otp')
+        setCode('')
+        setInfo(`We sent a 6-digit code to ${signedIn.email}. It expires in 5 minutes.`)
+        setResendIn(30)
+        return
+      }
 
       // Admin tab chuna par account admin nahi
       if (role === 'admin' && signedIn.role !== 'admin') {
@@ -117,6 +137,59 @@ export default function Login() {
     } finally {
       setChecking(false)
     }
+  }
+
+  useEffect(() => {
+    if (resendIn <= 0) return undefined
+    const timer = setTimeout(() => setResendIn((n) => n - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [resendIn])
+
+  async function handleVerify(event) {
+    event.preventDefault()
+    setError('')
+
+    if (!/^\d{6}$/.test(code.trim())) {
+      setError('Enter the 6-digit code from your email.')
+      return
+    }
+
+    setChecking(true)
+    try {
+      await verifyLoginOtp({ email, code })
+      try {
+        sessionStorage.setItem('minaysh_show_welcome', '1')
+      } catch {
+        // storage unavailable
+      }
+      navigate(location.state?.from || '/', { replace: true })
+    } catch (err) {
+      setError(err.message || 'Could not verify the code. Please try again.')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  async function handleResend() {
+    setError('')
+    setChecking(true)
+    try {
+      await login({ email: email.trim(), password })
+      setInfo(`A new code was sent to ${email.trim()}.`)
+      setResendIn(30)
+    } catch (err) {
+      setError(err.message || 'Could not send a new code.')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  function goBack() {
+    setStep('credentials')
+    setCode('')
+    setError('')
+    setInfo('')
+    setResendIn(0)
   }
 
   async function toggleSound() {
@@ -166,7 +239,7 @@ export default function Login() {
             // Google sirf customers ke liye; admin ko kabhi Google se andar na jane do
             if (signedIn.role === 'admin') {
               logout()
-              setError('Admin accounts cannot use Google sign-in. Please choose the Admin tab and sign in with your email and password.')
+              setError(GOOGLE_NOT_ALLOWED_CUSTOMER)
               return
             }
             try {
@@ -176,7 +249,9 @@ export default function Login() {
             }
             navigate(location.state?.from || '/', { replace: true })
           } catch (err) {
-            setError(err.message)
+            // Backend admin email pe 403 deta hai: customer tab pe admin wala message nahi dikhana
+            const isAdminBlock = /Admin accounts cannot use Google/i.test(err.message || '')
+            setError(isAdminBlock ? GOOGLE_NOT_ALLOWED_CUSTOMER : err.message)
           } finally {
             setChecking(false)
           }
@@ -320,6 +395,7 @@ export default function Login() {
               }
               onClick={() => {
                 setRole('customer')
+                setStep('credentials')
                 setError('')
               }}
             >
@@ -335,6 +411,7 @@ export default function Login() {
               }
               onClick={() => {
                 setRole('admin')
+                setStep('credentials')
                 setError('')
               }}
             >
@@ -343,6 +420,74 @@ export default function Login() {
 
           </div>
 
+          {step === 'otp' ? (
+            <form className="min-auth__form" onSubmit={handleVerify}>
+              <label htmlFor="login-otp">Verification code</label>
+
+              <input
+                id="login-otp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                placeholder="6-digit code"
+                value={code}
+                onChange={(event) =>
+                  setCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+                }
+                autoFocus
+                required
+              />
+
+              {info && !error && (
+                <p className="min-auth__intro" role="status">
+                  {info}
+                </p>
+              )}
+
+              {error && (
+                <p className="min-auth__error" role="alert">
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                className={`min-auth__submit ${checking ? 'is-checking' : ''}`}
+                disabled={checking}
+                aria-busy={checking}
+              >
+                {checking ? (
+                  <>
+                    <span className="min-auth__spinner" aria-hidden="true" />
+                    Checking…
+                  </>
+                ) : (
+                  <>
+                    Verify &amp; Sign In
+                    <ArrowRight size={18} />
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="min-auth__alt"
+                onClick={handleResend}
+                disabled={checking || resendIn > 0}
+              >
+                {resendIn > 0 ? `Resend code in ${resendIn}s` : 'Resend code'}
+              </button>
+
+              <button
+                type="button"
+                className="min-auth__alt"
+                onClick={goBack}
+              >
+                Use a different account
+              </button>
+            </form>
+          ) : (
           <form
             className="min-auth__form"
             onSubmit={handleSubmit}
@@ -482,6 +627,7 @@ export default function Login() {
             )}
 
           </form>
+          )}
 
           {role === 'customer' ? (
             <p className="min-auth__switch">

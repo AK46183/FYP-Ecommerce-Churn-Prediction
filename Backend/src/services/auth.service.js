@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/postgres/user.model');
 const ApiError = require('../utils/ApiError');
+const { issueLoginOtp, checkLoginOtp } = require('./loginOtp.service');
 const { passwordProblem } = require('../validators/auth.validator');
 const { logActivity } = require('./activityLogger.service');
 const { sendWelcome, sendPasswordReset } = require('./mail.service');
@@ -43,7 +44,7 @@ const registerUser = async ({ name, email, password }) => {
 
   sendWelcome(user); // email ka intezar nahi
   notifyNewCustomer(user);
-  return { id: user.id, name: user.name, email: user.email };
+  return { id: user.id, name: user.name, email: user.email, token: issueToken(user), user: publicUser(user) };
 };
 
 const loginUser = async ({ email, password }) => {
@@ -53,6 +54,20 @@ const loginUser = async ({ email, password }) => {
   const isMatch = await bcrypt.compare(String(password), user.password);
   if (!isMatch) throw new ApiError(401, 'Invalid email or password');
 
+  // Customer: password ke baad email par 6 digit code. Admin seedha andar.
+  if (user.role !== 'admin') {
+    await issueLoginOtp(user);
+    return { otpRequired: true, email: user.email };
+  }
+
+  logActivity(user.id, 'login');
+  return { token: issueToken(user), user: publicUser(user) };
+};
+
+const verifyLoginOtp = async ({ email, code }) => {
+  const user = await User.findOne({ where: { email: normalizeEmail(email) } });
+  if (!user || user.role === 'admin') throw new ApiError(400, 'This code is not valid. Please sign in again.');
+  await checkLoginOtp(user, code);
   logActivity(user.id, 'login');
   return { token: issueToken(user), user: publicUser(user) };
 };
@@ -193,6 +208,7 @@ const googleLogin = async ({ accessToken }) => {
 module.exports = {
   registerUser,
   loginUser,
+  verifyLoginOtp,
   getMe,
   updateMe,
   changePassword,
