@@ -197,8 +197,7 @@ const googleLogin = async ({ accessToken }) => {
     // Admin sirf email + password se (Admin tab) login karta hai, Google se nahi
     throw new ApiError(403, 'Admin accounts cannot use Google sign-in. Please choose the Admin tab and sign in with your email and password.');
   } else if (!user.googleId) {
-    user.googleId = profile.sub;
-    await user.save();
+    throw new ApiError(409, 'This email is already registered. Please sign in with your email and password.');
   }
 
   logActivity(user.id, 'login');
