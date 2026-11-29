@@ -17,6 +17,15 @@ def load_env():
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 load_env()
 
+# Hosting (Render) par key copy karte waqt aksar quotes ya space aa jate hain: saaf kar do
+for _k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "KB_MANIFEST_KEY", "SKINCARE_SERVICE_KEY", "ANTHROPIC_API_KEY"):
+    _v = os.environ.get(_k)
+    if _v is not None:
+        _v = _v.strip()
+        if len(_v) >= 2 and _v[0] == _v[-1] and _v[0] in "\"'":
+            _v = _v[1:-1].strip()
+        os.environ[_k] = _v
+
 # Ek se zyada Gemini keys: pehli ki limit khatam ho to agli khud use hoti hai.
 # .env mein: GEMINI_API_KEY=... aur GEMINI_API_KEY_2=... (chahen to _3, _4)
 GEMINI_KEYS = [k for k in [os.environ.get("GEMINI_API_KEY", "").strip()] +
