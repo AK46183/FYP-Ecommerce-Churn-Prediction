@@ -86,12 +86,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
+            # Server zinda hai to 200 (hosting ka health check). Knowledge base ki halat alag batao, intezar nahi.
+            return self._send(200, {"ok": True, "llm": bool(config.GEMINI_KEY or config.CLAUDE_KEY), "knowledge_base": _kb_state["status"]})
+        if self.path == "/ready":
+            # knowledge base tayyar? (sirf jaanch ke liye)
             try:
-                get_retriever()._recheck()
-                kb = True
+                if _kb_state["status"] == "ready":
+                    get_retriever()._recheck()
+                ok = _kb_state["status"] == "ready"
             except Exception:
-                kb = False
-            return self._send(200 if kb else 503, {"ok": kb, "llm": bool(config.GEMINI_KEY or config.CLAUDE_KEY), "knowledge_base": kb})
+                ok = False
+            return self._send(200 if ok else 503, {"ok": ok, "knowledge_base": _kb_state["status"]})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -123,16 +128,41 @@ class Handler(BaseHTTPRequestHandler):
         print(f"{self.command} {self.path} -> {args[1] if len(args) > 1 else ''}")
 
 
-if __name__ == "__main__":
+_kb_state = {"status": "loading"}      # loading | ready | failed
+
+
+def _warm_up():
+    """Knowledge base background mein verify + load (server pehle hi port khol chuka hota hai)."""
+    t0 = time.time()
     try:
-        get_retriever()
-        print("Knowledge base verified.")
+        r = get_retriever()
+        _kb_state["status"] = "ready"
+        print(f"Knowledge base verified ({r.mode}, {len(r.chunks)} chunks, {time.time() - t0:.1f}s).", flush=True)
     except KnowledgeBaseError as e:
-        print("KNOWLEDGE BASE CHECK FAILED -> chat band rahegi (fail-closed):", e)
-        print("Review karke chalayein: python kb_guard.py scan  aur  python kb_guard.py approve --by \"<naam>\"")
+        _kb_state["status"] = "failed"
+        print("KNOWLEDGE BASE CHECK FAILED -> chat band rahegi (fail-closed):", e, flush=True)
+        print("Aksar wajah: KB_MANIFEST_KEY local .env wali se mukhtalif. Review: python kb_guard.py scan / approve", flush=True)
+    except Exception as e:
+        _kb_state["status"] = "failed"
+        print("Knowledge base load nahi hua:", str(e)[:200], flush=True)
+
+
+def _key_report():
+    """Keys mili ya nahi (value kabhi print nahi hoti, sirf lambai): hosting par ghalat paste pakarne ke liye"""
+    for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "KB_MANIFEST_KEY", "SKINCARE_SERVICE_KEY"):
+        v = os.environ.get(k) or ""
+        # fingerprint: key ka SHA-256 (pehle 12 harf). Is se key wapas nahi banti, sirf do jagah ki keys mila sakte hain
+        fp = __import__("hashlib").sha256(v.encode()).hexdigest()[:12] if v else ""
+        print(f"  {k}: {'found' if v else 'MISSING'}{f', length {len(v)}, fingerprint {fp}' if v else ''}", flush=True)
+
+
+if __name__ == "__main__":
+    _key_report()
     if not SERVICE_KEY:
         print("WARNING: SKINCARE_SERVICE_KEY set nahi. .env mein ek lambi random key rakhein (Backend/.env mein bhi wohi).")
     if HOST != "127.0.0.1" and not SERVICE_KEY:
         raise SystemExit("SKINCARE_HOST public hai lekin SKINCARE_SERVICE_KEY nahi: service band (koi bhi isay call kar sakta).")
     print(f"Skincare AI service: http://{HOST}:{PORT}  (LLM: {'on' if (config.GEMINI_KEY or config.CLAUDE_KEY) else 'OFFLINE'}, key check: {'on' if SERVICE_KEY else 'off'})")
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    httpd = ThreadingHTTPServer((HOST, PORT), Handler)       # port foran khulta hai
+    threading.Thread(target=_warm_up, daemon=True).start()
+    httpd.serve_forever()

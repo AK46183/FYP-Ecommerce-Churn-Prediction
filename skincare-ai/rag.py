@@ -45,14 +45,14 @@ def load_chunks():
     return chunks
 
 
-def _gemini_embed(texts, task):
+def _gemini_embed(texts, task, timeout=120, tries=5):
     from llm import gemini_post
     base = "https://generativelanguage.googleapis.com/v1beta/models/%s" % config.GEMINI_EMBED_MODEL
     out = []
     for i in range(0, len(texts), 50):                      # batch mein bhejo
         reqs = [{"model": "models/" + config.GEMINI_EMBED_MODEL, "content": {"parts": [{"text": t}]}, "taskType": task}
                 for t in texts[i:i + 50]]
-        r = gemini_post([base + ":batchEmbedContents"], {"requests": reqs}, timeout=120, tries=5)
+        r = gemini_post([base + ":batchEmbedContents"], {"requests": reqs}, timeout=timeout, tries=tries)
         out += [e["values"] for e in r["embeddings"]]
     return np.array(out, dtype="float32")
 
@@ -63,13 +63,16 @@ def _norm(m):
 
 VERIFY_EVERY = 60           # second: har itni der baad files dobara verify
 _shared = None
+_shared_lock = __import__("threading").Lock()
 
 
 def get_retriever():
-    """Sab chats ek hi Retriever istemal karti hain (ek dafa verify + load)."""
+    """Sab chats ek hi Retriever istemal karti hain (ek dafa verify + load; do requests saath aayein to bhi ek hi dafa)."""
     global _shared
     if _shared is None:
-        _shared = Retriever()
+        with _shared_lock:
+            if _shared is None:
+                _shared = Retriever()
     return _shared
 
 
@@ -115,7 +118,8 @@ class Retriever:
                 if self._mac(d["vectors"], key) == d.get("mac"):
                     return np.array(d["vectors"], dtype="float32")
                 seclog.event("embeddings_tampered", action="rebuilding")   # vectors badle gaye: dobara banao
-        vecs = _gemini_embed(self.docs, "RETRIEVAL_DOCUMENT")
+        # start par der na lage (hosting timeout): chhota timeout, kam retry; fail ho to TF-IDF
+        vecs = _gemini_embed(self.docs, "RETRIEVAL_DOCUMENT", timeout=30, tries=2)
         STORE.mkdir(exist_ok=True)
         f.write_text(json.dumps({"key": key, "model": config.GEMINI_EMBED_MODEL, "vectors": vecs.tolist(),
                                  "mac": self._mac(vecs.tolist(), key)}))
