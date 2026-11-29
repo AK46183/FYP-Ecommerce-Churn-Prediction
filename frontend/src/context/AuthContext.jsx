@@ -46,11 +46,30 @@ function saveUser(user) {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(readStoredUser)
 
-  // Backend: POST /api/auth/login -> { token, user }
+  // Backend: POST /api/auth/login
+  // Admin -> { token, user } seedha login
+  // Customer -> { otpRequired: true, email } (email par 6 digit code gaya)
   const login = useCallback(async ({ email, password }) => {
     const result = await api('/auth/login', {
       method: 'POST',
       body: { email: email.trim(), password },
+    })
+
+    if (result.otpRequired) {
+      return { otpRequired: true, email: result.email }
+    }
+
+    const nextUser = { ...result.user, token: result.token }
+    saveUser(nextUser)
+    setUser(nextUser)
+    return nextUser
+  }, [])
+
+  // Backend: POST /api/auth/login/verify -> { token, user }
+  const verifyLoginOtp = useCallback(async ({ email, code }) => {
+    const result = await api('/auth/login/verify', {
+      method: 'POST',
+      body: { email: email.trim(), code: String(code).trim() },
     })
 
     const nextUser = { ...result.user, token: result.token }
@@ -59,14 +78,18 @@ export function AuthProvider({ children }) {
     return nextUser
   }, [])
 
-  // Backend: POST /api/auth/register, phir khud login
+  // Backend: POST /api/auth/register -> naya account + token (sign up ke baad seedha andar)
   const register = useCallback(async ({ name, email, password }) => {
-    await api('/auth/register', {
+    const result = await api('/auth/register', {
       method: 'POST',
       body: { name: name.trim(), email: email.trim(), password },
     })
-    return login({ email, password })
-  }, [login])
+
+    const nextUser = { ...result.user, token: result.token }
+    saveUser(nextUser)
+    setUser(nextUser)
+    return nextUser
+  }, [])
 
   // Google popup se mila access token backend ko -> { token, user }
   const loginWithGoogle = useCallback(async (accessToken) => {
@@ -105,6 +128,7 @@ export function AuthProvider({ children }) {
     isAuthenticated: Boolean(user),
     isAdmin: user?.role === 'admin',
     login,
+    verifyLoginOtp,
     loginWithGoogle,
     register,
     updateUser,
