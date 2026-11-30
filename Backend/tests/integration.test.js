@@ -29,6 +29,18 @@ AdminNotification.updateOne = async () => ({});
 ActivityLog.create = async () => ({});
 EmailLog.create = async () => ({});
 
+// Login OTP codes (MongoDB) bhi memory mein
+const LoginOtp = require('../src/models/mongo/loginOtp.model');
+const otps = new Map(); // userId -> record
+const otpRecord = (doc) => Object.assign(doc, {
+  save: async () => doc,
+  deleteOne: async () => { otps.delete(doc.userId); },
+});
+mongoSaved.otpFindOne = LoginOtp.findOne;
+mongoSaved.otpUpsert = LoginOtp.findOneAndUpdate;
+LoginOtp.findOne = async ({ userId }) => otps.get(userId) || null;
+LoginOtp.findOneAndUpdate = async ({ userId }, data) => { const r = otpRecord({ ...data }); otps.set(userId, r); return r; };
+
 const app = require('../src/app');
 const payment = require('../src/services/payment.service');
 const User = require('../src/models/postgres/user.model');
@@ -103,6 +115,17 @@ const stockOf = (sku) => rowsOf(Product).find((p) => p.sku === sku).stock;
 const orderRow = (ref) => rowsOf(Order).find((o) => o.id === Number(String(ref).replace('MN-', '')));
 const mailsTo = (to) => mails.filter((m) => m.to === to);
 
+/** Customer login: password -> email mein 6 digit code -> verify -> token */
+const loginWithOtp = async (email, password) => {
+  const first = await call('POST', '/api/auth/login', { body: { email, password } });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.data.otpRequired, true);
+  assert.equal(first.body.data.token, undefined); // code ke baghair token nahi
+  await settle();
+  const code = mailsTo(email).filter((m) => /sign-in code/.test(m.subject)).at(-1).subject.match(/(\d{6})/)[1];
+  return call('POST', '/api/auth/login/verify', { body: { email, code } });
+};
+
 let adminToken;
 let ayshaToken;
 let sanaToken;
@@ -131,6 +154,8 @@ after(async () => {
   AdminNotification.updateOne = mongoSaved.notifUpdate;
   ActivityLog.create = mongoSaved.activityCreate;
   EmailLog.create = mongoSaved.emailLogCreate;
+  LoginOtp.findOne = mongoSaved.otpFindOne;
+  LoginOtp.findOneAndUpdate = mongoSaved.otpUpsert;
   process.env.STRIPE_SECRET_KEY = '';
 });
 
@@ -176,7 +201,7 @@ describe('integration: register, login, profile', () => {
 
   test('wrong password is refused, right password gives a working token', async () => {
     assert.equal((await call('POST', '/api/auth/login', { body: { email: 'aysha@example.com', password: 'wrong123' } })).status, 401);
-    const r = await call('POST', '/api/auth/login', { body: { email: 'aysha@example.com', password: 'secret123' } });
+    const r = await loginWithOtp('aysha@example.com', 'secret123');
     assert.equal(r.status, 200);
     ayshaToken = r.body.data.token;
     const me = await call('GET', '/api/auth/me', { token: ayshaToken });
@@ -184,8 +209,25 @@ describe('integration: register, login, profile', () => {
     assert.equal(me.body.data.role, 'customer');
 
     await call('POST', '/api/auth/register', { body: { name: 'Sana', email: 'sana@example.com', password: 'secret456' } });
-    sanaToken = (await call('POST', '/api/auth/login', { body: { email: 'sana@example.com', password: 'secret456' } })).body.data.token;
+    sanaToken = (await loginWithOtp('sana@example.com', 'secret456')).body.data.token;
     assert.ok(sanaToken);
+  });
+
+  test('login OTP: wrong code is refused and a code works only once', async () => {
+    otps.clear(); // 30 second wala resend intezar is test mein na aaye
+    const first = await call('POST', '/api/auth/login', { body: { email: 'aysha@example.com', password: 'secret123' } });
+    assert.equal(first.body.data.otpRequired, true);
+    await settle();
+    const code = mailsTo('aysha@example.com').filter((m) => /sign-in code/.test(m.subject)).at(-1).subject.match(/(\d{6})/)[1];
+    const wrong = code === '000000' ? '111111' : '000000';
+    const bad = await call('POST', '/api/auth/login/verify', { body: { email: 'aysha@example.com', code: wrong } });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.message, /Wrong code/);
+    const ok = await call('POST', '/api/auth/login/verify', { body: { email: 'aysha@example.com', code } });
+    assert.equal(ok.status, 200);
+    assert.ok(ok.body.data.token);
+    const again = await call('POST', '/api/auth/login/verify', { body: { email: 'aysha@example.com', code } });
+    assert.equal(again.status, 400); // ek dafa istemal ke baad khatam
   });
 
   test('a customer token cannot open admin routes', async () => {
