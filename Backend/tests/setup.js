@@ -9,6 +9,7 @@ process.env.POSTGRES_URI = 'postgres://test:test@127.0.0.1:1/test_db';
 // warna kisi test se asli email ja sakti thi
 process.env.SMTP_USER = '';
 process.env.SMTP_PASS = '';
+process.env.BREVO_API_KEY = '';
 process.env.STRIPE_SECRET_KEY = '';
 process.env.STRIPE_WEBHOOK_SECRET = '';
 

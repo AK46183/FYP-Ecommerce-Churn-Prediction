@@ -9,10 +9,40 @@ const STORE = 'MINAYSH';
 let transporter = null;
 let nodemailerMissing = false;
 
-const isConfigured = () => Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+// Render free plan SMTP ports (25/465/587) band karta hai. Wahan BREVO_API_KEY lagayein:
+// email HTTPS API (port 443) se jati hai. Local par Gmail SMTP chalta rehta hai.
+const useBrevo = () => Boolean(process.env.BREVO_API_KEY);
+const isConfigured = () => useBrevo() || Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+
+/** Brevo transactional email API (HTTPS). Sender email Brevo mein verify honi chahiye. */
+const sendViaBrevo = async ({ to, subject, html, text }) => {
+  const senderEmail = process.env.MAIL_SENDER_EMAIL || process.env.SMTP_USER;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15_000);
+  try {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        sender: { name: STORE, email: senderEmail },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html || `<p>${escapeHtml(text || '')}</p>`,
+        ...(text && { textContent: text }),
+      }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(`Brevo ${res.status}: ${body.message || body.code || 'request failed'}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 const getTransporter = () => {
-  if (transporter || nodemailerMissing || !isConfigured()) return transporter;
+  if (transporter || nodemailerMissing || !(process.env.SMTP_USER && process.env.SMTP_PASS)) return transporter;
   let nodemailer;
   try {
     nodemailer = require('nodemailer');
@@ -27,12 +57,17 @@ const getTransporter = () => {
     port,
     secure: port === 465,
     auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+    // port band ho (jaise Render free) to 2 minute latakne ke bajaye jaldi fail
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
   });
   return transporter;
 };
 
 const mailStatus = () =>
-  isConfigured()
+  useBrevo()
+    ? `Brevo email API ready (${process.env.MAIL_SENDER_EMAIL || process.env.SMTP_USER})`
+    : isConfigured()
     ? `SMTP ready (${process.env.SMTP_USER})`
     : 'SMTP not configured, emails will be printed in this terminal';
 
@@ -79,6 +114,20 @@ const logEmail = (entry) => {
 
 const sendMail = async ({ to, subject, html, text, type = 'general' }) => {
   if (!to) return { sent: false, error: 'No recipient' };
+
+  if (useBrevo()) {
+    try {
+      await sendViaBrevo({ to, subject, html, text });
+      console.log(`[mail] sent via Brevo "${subject}" -> ${to}`);
+      logEmail({ to, subject, type, status: 'sent' });
+      return { sent: true };
+    } catch (error) {
+      console.error(`[mail] Brevo failed "${subject}" -> ${to}: ${error.message}`);
+      logEmail({ to, subject, type, status: 'failed', error: error.message });
+      return { sent: false, error: error.message };
+    }
+  }
+
   const t = getTransporter();
 
   if (!t) {

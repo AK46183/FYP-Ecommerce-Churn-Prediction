@@ -7,7 +7,7 @@ const errorMiddleware = (err, req, res, next) => {
     console.error(`[${req.method} ${req.originalUrl}]`, err.stack || err.message);
   }
   const message =
-    statusCode >= 500
+    statusCode >= 500 && !err.expose // expose: jaan boojh kar banaya hua saaf message (andar ki detail nahi)
       ? 'Something went wrong on our side. Please try again.'
       : statusCode === 413
         ? 'Request is too large'

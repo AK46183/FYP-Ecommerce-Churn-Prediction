@@ -38,6 +38,10 @@ const limited = async (req, res, hasImage) => {
   return false;
 };
 
+// 5xx par bhi ye message user ko dikhe (expose): is mein andar ki koi detail nahi
+const WAKING = 'The skin assistant is starting up. Please try again in about a minute.';
+const shownError = (status, message) => Object.assign(new ApiError(status, message), { expose: true });
+
 const callAI = async (path, body, timeoutMs = 90_000) => {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -49,11 +53,14 @@ const callAI = async (path, body, timeoutMs = 90_000) => {
       signal: ctrl.signal,
     });
     const json = await res.json().catch(() => null);
-    if (!res.ok) throw new ApiError(res.status === 400 ? 400 : 502, json?.error || 'Skin assistant ne jawab nahi diya');
+    if (res.status === 400) throw new ApiError(400, json?.error || 'Invalid request');
+    // Render free plan: service so rahi ho / jaag rahi ho to 502/503/504 aata hai
+    if ([502, 503, 504].includes(res.status)) throw shownError(503, WAKING);
+    if (!res.ok) throw shownError(502, 'The skin assistant could not answer right now. Please try again.');
     return json;
   } catch (err) {
     if (err instanceof ApiError) throw err;
-    throw new ApiError(503, 'Skin assistant abhi available nahi hai. Thori der baad try karein.');
+    throw shownError(503, WAKING); // timeout ya connection nahi bana (service start ho rahi hai)
   } finally {
     clearTimeout(timer);
   }
