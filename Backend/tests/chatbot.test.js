@@ -69,3 +69,26 @@ describe('rate limiter (stops chat spam)', () => {
     assert.equal(call(mw, '2.2.2.2').passed, false);
   });
 });
+
+describe('skin assistant asleep / starting up', () => {
+  const errorMiddleware = require('../src/middlewares/error.middleware');
+  const ApiError = require('../src/utils/ApiError');
+  const run = (err) => {
+    const out = {};
+    const res = { status(c) { out.status = c; return this; }, json(b) { out.body = b; return this; } };
+    errorMiddleware(err, { method: 'POST', originalUrl: '/api/chatbot/message' }, res, () => {});
+    return out;
+  };
+
+  test('a clear "starting up" message is shown instead of the generic error', () => {
+    const out = run(Object.assign(new ApiError(503, 'The skin assistant is starting up. Please try again in about a minute.'), { expose: true }));
+    assert.equal(out.status, 503);
+    assert.match(out.body.message, /starting up/);
+  });
+
+  test('other server errors still hide internal details', () => {
+    const out = run(new Error('connect ECONNREFUSED 10.0.0.5:5432'));
+    assert.equal(out.status, 500);
+    assert.equal(out.body.message, 'Something went wrong on our side. Please try again.');
+  });
+});
